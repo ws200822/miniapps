@@ -5,7 +5,7 @@
      - 静态资源    → cache-first，图标/清单不常变，离线秒开
    注意：记账数据存在 localStorage，跟这里的缓存无关，更新不会丢。
    ============================================================ */
-var VERSION = 'v1';
+var VERSION = 'v2';
 var CACHE = 'ledger-' + VERSION;
 
 var PRECACHE = [
