@@ -605,7 +605,7 @@ input,textarea{font:inherit;color:inherit;-webkit-user-select:auto;user-select:a
           <span class="vl">¥</span>
           <input class="money-in" id="budgetIn" type="number" inputmode="decimal" step="10" placeholder="0">
         </div>
-        <div class="set-row"><span class="nm">订阅/分期固定月均</span><span class="vl" id="fixedV">¥0</span></div>
+        <div class="set-row"><span class="nm">订阅/分期固定分摊</span><span class="vl" id="fixedV">¥0/天</span></div>
         <div class="set-row" data-act="suggest">
           <span class="nm">建议（含订阅/分期）</span>
           <span class="vl" id="suggestV">—</span>
@@ -783,13 +783,8 @@ input,textarea{font:inherit;color:inherit;-webkit-user-select:auto;user-select:a
           <input class="note-in" id="subPeriods" type="number" inputmode="numeric" min="1" max="360" placeholder="分期期数，如 12（每月一期）" style="min-height:0;height:50px;padding:13px 14px">
         </div>
         <div style="display:flex;gap:8px;margin-top:12px;align-items:center">
-          <span style="font-size:13px;color:var(--label-2);flex:0 0 auto;padding-left:4px">首次扣款</span>
+          <span style="font-size:13px;color:var(--label-2);flex:0 0 auto;padding-left:4px">开始日期</span>
           <input class="date-in" id="subStart" type="date" style="flex:1">
-        </div>
-        <div class="seg" id="subAutoSeg" style="margin:12px 0 0">
-          <div class="thumb" id="subAutoThumb"></div>
-          <button data-a="1" class="on">到期自动记账</button>
-          <button data-a="0">仅参与估算</button>
         </div>
         <p style="font-size:12px;color:var(--label-3);line-height:1.55;margin:12px 4px 0" id="subHint"></p>
         <button class="key fn" id="subDelete" style="width:100%;height:46px;border-radius:12px;background:var(--bg-3);color:var(--red);font-size:15px;margin-top:14px;display:none">删除这条</button>
@@ -1741,7 +1736,7 @@ function renderMe(){
   $('#backupV').textContent=state.records.length+' 条';
   renderSubs();
   var adv=budgetAdvice();
-  $('#fixedV').textContent=adv.fixed>0?('¥'+fmt0(adv.fixed)):'¥0';
+  $('#fixedV').textContent='¥'+fmt(fixedDaily(),2)+'/天';
   $('#suggestV').textContent=adv.total>0?('¥'+fmt0(Math.round(adv.total/10)*10)):'—';
 }
 $('#catManage').addEventListener('click',function(e){
@@ -1807,7 +1802,6 @@ function doAct(a){
     dialog({title:'清空全部记录',text:'共 '+state.records.length+' 笔记录将被删除，分类和预算保留。此操作无法撤销。',
       actions:[{label:'取消'},{label:'清空',style:'destructive strong',fn:function(){
         state.records=[];
-        (state.subs||[]).forEach(function(s){ s.lastSeq=subOccurrences(s,new Date()).length });
         save(); render(true); toast('已清空');
       }}]});
   } else if(a==='theme'){
@@ -1839,9 +1833,9 @@ $('#fileIn').addEventListener('change',function(){
 /* ================= 订阅与分期 =================
    state.subs: [{ id,name,amount,categoryId,cycle:'month'|'year'|'week',
                   periods:0=长期订阅 / N=分期总期数(每月一期),
-                  start:'YYYY-MM-DD' 首次扣款, auto:到期自动入账, lastSeq:已处理期号 }]
-   自动入账的记录带 subKey=subId:seq；lastSeq 单调递增，
-   手动删掉某期不会被重新补记，「仅参与估算」也不会回填历史。
+                  start:'YYYY-MM-DD' 开始日期 }]
+   不生成任何流水：从开始日期起把金额按天分摊（月付/30、年付/365、周付/7），
+   得到固定日均，再与近期弹性支出日均相加推出建议月生活费。
 */
 function subById(id){ var a=state.subs||[]; for(var i=0;i<a.length;i++)if(a[i].id===id)return a[i]; return null }
 function addMonthsClamped(d,n){
@@ -1849,50 +1843,24 @@ function addMonthsClamped(d,n){
   nd.setDate(min(d.getDate(),daysInMonth(nd)));
   return nd;
 }
-function subOccurrences(s,upto){
-  var out=[],start=parseYmd(s.start),i=0,d;
-  while(true){
-    if(s.periods&&i>=s.periods)break;
-    if(s.cycle==='week')d=new Date(start.getFullYear(),start.getMonth(),start.getDate()+7*i);
-    else if(s.cycle==='year')d=addMonthsClamped(start,12*i);
-    else d=addMonthsClamped(start,i);
-    if(d>upto)break;
-    out.push({seq:i+1,date:ymd(d)});
-    i++;
-    if(i>1200)break;
-  }
-  return out;
+function subEnded(s){ /* 分期期满 */
+  if(!s.periods)return false;
+  var end=addMonthsClamped(parseYmd(s.start),s.periods);
+  var t=new Date(); t.setHours(0,0,0,0);
+  return t>=end;
 }
-function subMonthly(s){ return s.cycle==='year'?s.amount/12:(s.cycle==='week'?s.amount*52/12:s.amount) }
-function subEnded(s){ return !!(s.periods&&(s.lastSeq||0)>=s.periods) }
-function postDueSubs(){
-  var subs=state.subs||[];
-  if(!subs.length)return 0;
-  var upto=new Date(); upto.setHours(23,59,59,999);
-  var posted=0;
-  subs.forEach(function(s){
-    var occ=subOccurrences(s,upto);
-    for(var i=0;i<occ.length;i++){
-      var o=occ[i];
-      if(o.seq<=(s.lastSeq||0))continue;
-      if(s.auto!==false){
-        state.records.push({id:uid(),type:'expense',amount:s.amount,categoryId:s.categoryId,
-          note:s.name+(s.periods?(' '+o.seq+'/'+s.periods+'期'):''),
-          date:o.date,ts:parseYmd(o.date).getTime(),subKey:s.id+':'+o.seq});
-        posted++;
-      }
-      s.lastSeq=o.seq;
-    }
-  });
-  if(posted)save();
-  return posted;
+function subDaily(s){
+  var t=new Date(); t.setHours(0,0,0,0);
+  if(parseYmd(s.start)>t)return 0;   /* 还没开始不分摊 */
+  if(subEnded(s))return 0;          /* 分期已还完 */
+  return s.cycle==='year'?s.amount/365:(s.cycle==='week'?s.amount/7:s.amount/30);
 }
-function fixedMonthly(){
-  var f=0;(state.subs||[]).forEach(function(s){ if(!subEnded(s))f+=subMonthly(s) });
+function fixedDaily(){
+  var f=0;(state.subs||[]).forEach(function(s){ f+=subDaily(s) });
   return f;
 }
 function budgetAdvice(){
-  var fixed=fixedMonthly(),now=new Date(),sum=0,months=0,i;
+  var fixed=fixedDaily(),now=new Date(),sum=0,months=0,i;
   for(i=1;i<=3;i++){
     var k=monthKey(new Date(now.getFullYear(),now.getMonth()-i,1)),e=0,has=false;
     state.records.forEach(function(r){
@@ -1900,32 +1868,31 @@ function budgetAdvice(){
     });
     if(has){ sum+=e; months++ }
   }
-  var elastic;
-  if(months)elastic=sum/months;
+  var elasticDaily;
+  if(months)elasticDaily=sum/months/30;
   else{
     var pass=isThisMonth()?now.getDate():daysInMonth(cur),e0=0;
     monthRecords().forEach(function(r){ if(r.type==='expense'&&!r.subKey)e0+=r.amount });
-    elastic=e0/max(pass,1)*30;
+    elasticDaily=e0/max(pass,1);
   }
-  return {fixed:fixed,elastic:elastic,total:fixed+elastic};
+  return {fixed:fixed*30,elastic:elasticDaily*30,total:(fixed+elasticDaily)*30};
 }
 function renderSubs(){
   var subs=state.subs||[],box=$('#subList');
   var act=0;subs.forEach(function(s){ if(!subEnded(s))act++ });
-  $('#subCount').textContent=subs.length?(act+' 项进行中 · 月均 ¥'+fmt0(fixedMonthly())):'';
+  $('#subCount').textContent=subs.length?(act+' 项 · 固定日均 ¥'+fmt(fixedDaily(),2)):'';
   if(!subs.length){
-    box.innerHTML='<div style="padding:16px 16px 4px;font-size:13px;line-height:1.55;color:var(--label-2)">会员、话费、花呗分期这类固定开销记在这里：到期自动入账，预算建议也会把它们算进去。</div>';
+    box.innerHTML='<div style="padding:16px 16px 4px;font-size:13px;line-height:1.55;color:var(--label-2)">会员、话费、花呗分期这类固定开销记在这里：从开始日期按天分摊，算进预算建议，不生成流水。</div>';
     return;
   }
-  var CYC={month:'每月',year:'每年',week:'每周'};
+  var CYC={month:'月付',year:'年付',week:'周付'};
   box.innerHTML=subs.map(function(s){
     var c=cat(s.categoryId)||{emoji:'📦',color:'#8E8E93',name:'其他'};
-    var d=parseYmd(s.start),ended=subEnded(s);
-    var sub;
-    if(s.periods)sub='分期 '+(s.lastSeq||0)+'/'+s.periods+' 期 · 每月 '+d.getDate()+' 日';
-    else sub=CYC[s.cycle]+(s.cycle==='week'?(' 周'+'日一二三四五六'[d.getDay()]):(s.cycle==='year'?(' '+(d.getMonth()+1)+'月'+d.getDate()+'日'):(' '+d.getDate()+' 日')));
-    if(s.auto===false)sub+=' · 仅估算';
+    var d=parseYmd(s.start),ended=subEnded(s),daily=subDaily(s);
+    var sub=(s.periods?('分期 '+s.periods+' 期'):CYC[s.cycle])+' · '+d.getFullYear()+'/'+(d.getMonth()+1)+'/'+d.getDate()+' 起';
     if(ended)sub+=' · 已结束';
+    else if(parseYmd(s.start)>new Date())sub+=' · 未开始';
+    else sub+=' · 每天 ¥'+fmt(daily,2);
     return '<div class="set-row sub-row'+(ended?' ended':'')+'" data-sid="'+s.id+'">'+
       '<div class="ic" style="--ic:'+c.color+';flex:0 0 34px;width:34px;height:34px;border-radius:10px;font-size:17px">'+c.emoji+'</div>'+
       '<div class="mid"><div class="t1">'+esc(s.name)+'</div><div class="t2">'+sub+'</div></div>'+
@@ -1944,8 +1911,7 @@ var subRoot=$('#subRoot'),subSheet=$('#subSheet'),subDraft=null;
 function subY(v){ subSheet.style.transform='translate3d(0,'+(v-kbShift)+'px,0)' }
 function subSegs(animate){
   [['#subKindSeg','#subKindThumb','k',subDraft.kind],
-   ['#subCycleSeg','#subCycleThumb','c',subDraft.cycle],
-   ['#subAutoSeg','#subAutoThumb','a',subDraft.auto?'1':'0']].forEach(function(cf){
+   ['#subCycleSeg','#subCycleThumb','c',subDraft.cycle]].forEach(function(cf){
     var seg=$(cf[0]),btn=$('button[data-'+cf[2]+'="'+cf[3]+'"]',seg);
     if(!btn)btn=seg.querySelector('button');
     $$('button',seg).forEach(function(x){ x.classList.toggle('on',x===btn) });
@@ -1956,14 +1922,14 @@ function subFormSync(){
   $('#subPeriodsWrap').hidden=subDraft.kind!=='inst';
   $('#subCycleSeg').style.display=subDraft.kind==='inst'?'none':'';
   $('#subHint').textContent=subDraft.kind==='inst'
-    ?'每月扣一期，共 '+($('#subPeriods').value||'N')+' 期。保存后会把已到期但未记的期数补齐，期满后自动停止，不再计入固定月均。'
-    :'按周期自动入账并计入固定月均；选「仅参与估算」则不生成流水，只用于预算建议。年付按 ¥金额/12 摊到每月。';
+    ?'从开始日期起每月一期，共 '+($('#subPeriods').value||'N')+' 期，按 30 天摊成固定日均；期满后自动停止分摊。不生成流水。'
+    :'从开始日期起按天分摊：月付÷30、年付÷365、周付÷7，计入固定日均用于预算建议。不生成流水。';
 }
 function openSubEditor(s){
   subDraft=s?{id:s.id,name:s.name,amount:numToStr(s.amount),categoryId:s.categoryId,
-      kind:s.periods?'inst':'sub',cycle:s.cycle,periods:s.periods||'',start:s.start,auto:s.auto!==false}
+      kind:s.periods?'inst':'sub',cycle:s.cycle,periods:s.periods||'',start:s.start}
     :{id:null,name:'',amount:'',categoryId:(catsOf('expense')[0]||{}).id||'',
-      kind:'sub',cycle:'month',periods:'',start:todayStr(),auto:true};
+      kind:'sub',cycle:'month',periods:'',start:todayStr()};
   $('#subTitle').textContent=s?'编辑订阅/分期':'添加订阅/分期';
   $('#subName').value=subDraft.name;
   $('#subAmount').value=subDraft.amount;
@@ -2008,10 +1974,6 @@ $('#subCycleSeg').addEventListener('click',function(e){
   var b=e.target.closest('button'); if(!b)return;
   subDraft.cycle=b.dataset.c; subSegs(true);
 });
-$('#subAutoSeg').addEventListener('click',function(e){
-  var b=e.target.closest('button'); if(!b)return;
-  subDraft.auto=b.dataset.a==='1'; subSegs(true);
-});
 $('#subPeriods').addEventListener('input',subFormSync);
 $('#subSave').addEventListener('click',function(){
   var amt=parseFloat($('#subAmount').value);
@@ -2029,23 +1991,22 @@ $('#subSave').addEventListener('click',function(){
   if(subDraft.id){
     var s=subById(subDraft.id);
     s.name=name; s.amount=amt; s.categoryId=subDraft.categoryId;
-    s.cycle=cycle; s.periods=periods; s.start=start; s.auto=subDraft.auto;
+    s.cycle=cycle; s.periods=periods; s.start=start;
   } else {
     state.subs.push({id:uid(),name:name,amount:amt,categoryId:subDraft.categoryId,
-      cycle:cycle,periods:periods,start:start,auto:subDraft.auto,lastSeq:0});
+      cycle:cycle,periods:periods,start:start});
   }
   save();
-  var n=postDueSubs();
   closeSubEditor(function(){
     render(true);
-    toast(n?('已保存，补记 '+n+' 笔到期流水'):'已保存');
+    toast('已保存');
   });
 });
 $('#subDelete').addEventListener('click',function(){
   var s=subById(subDraft.id); if(!s)return;
   var n=state.records.filter(function(r){return r.subKey&&r.subKey.indexOf(s.id+':')===0}).length;
   dialog({title:'删除「'+s.name+'」',
-    text:n?('已入账的 '+n+' 笔流水会保留，之后不再自动记账，也不计入预算建议。'):'删除后不再计入预算建议。',
+    text:'删除后不再计入预算建议，已入账的流水不受影响。',
     actions:[{label:'取消'},{label:'删除',style:'destructive strong',fn:function(){
       state.subs=state.subs.filter(function(x){return x.id!==s.id});
       save();
@@ -2117,21 +2078,13 @@ window.addEventListener('resize',function(){
   if(sheetRoot.classList.contains('open')&&draft)
     slideThumb(typeThumb,typeSeg,$('#typeSeg button[data-type="'+draft.type+'"]'),false);
 });
-document.addEventListener('visibilitychange',function(){
-  if(document.visibilityState==='visible'&&!sheetRoot.classList.contains('open')){
-    if(postDueSubs()>0)render(false);
-  }
-});
-
 /* 启动 */
 state=load();
 state.subs=state.subs||[];
-var autoPosted=postDueSubs();
 applyTheme();
 render(true);
 updateEdge();
 setTimeout(function(){
-  if(autoPosted>0){ toast('订阅/分期已自动入账 '+autoPosted+' 笔'); return }
   if(state.records.length===0){
     toast('先设置月生活费，记账才有进度可看',null,null);
   }
